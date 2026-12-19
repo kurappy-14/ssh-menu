@@ -3,14 +3,15 @@
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
-/// Runs `ssh [-F config] host` with inherited standard streams and returns
-/// the exit code to propagate.
+/// Runs `ssh [-F config] -- host` with inherited standard streams and returns
+/// the exit code to propagate. `--` keeps an alias that starts with `-` from
+/// being parsed as an ssh option.
 pub fn connect(config: Option<&Path>, host: &str) -> i32 {
     let mut command = Command::new("ssh");
     if let Some(path) = config {
         command.arg("-F").arg(path);
     }
-    command.arg(host);
+    command.arg("--").arg(host);
     command
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())

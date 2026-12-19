@@ -101,7 +101,7 @@ fn help_and_version_do_not_require_a_configuration_file() {
 
     let version = run(["-v"], dir.path());
     assert_eq!(version.status.code(), Some(0), "{}", stderr(&version));
-    assert_eq!(stdout(&version), "ssh-menu 0.2.0\n");
+    assert_eq!(stdout(&version), "ssh-menu 0.2.1\n");
 }
 
 #[test]

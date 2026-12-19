@@ -280,15 +280,9 @@ impl Menu {
         let Some(profile) = self.selected_profile() else {
             return Vec::new();
         };
-        let mut lines = vec![
-            "Effective profile values".to_string(),
-            format!("  Host: {}", profile.alias),
-            format!("  User: {}", profile.user),
-            format!("  Destination: {}", profile.destination),
-            String::new(),
-        ];
-        lines.extend(profile.details.iter().cloned());
-        wrap_lines(&lines, width)
+        // The host, user and destination are already shown above the scrolling
+        // area by `draw_details`, so only the resolved settings are scrolled.
+        wrap_lines(&profile.details, width)
     }
 
     pub fn selected_profile(&self) -> Option<&Profile> {
@@ -804,10 +798,11 @@ mod tests {
         assert_eq!(menu.detail_scroll, 3);
         menu.scroll_detail_up(2);
         assert_eq!(menu.detail_scroll, 1);
+        // 20 detail lines and 5 visible rows leave 15 rows to scroll.
         menu.scroll_detail_to_end();
-        assert_eq!(menu.detail_scroll, 20);
+        assert_eq!(menu.detail_scroll, 15);
         menu.scroll_detail_down(5);
-        assert_eq!(menu.detail_scroll, 20);
+        assert_eq!(menu.detail_scroll, 15);
         menu.set_detail_size(50, 80);
         assert_eq!(menu.detail_scroll, 0);
     }
@@ -838,7 +833,7 @@ mod tests {
         let entries = profiles(&[("dev", "alice", "dev.example")]);
         let menu = Menu::new(&entries);
         let lines = menu.detail_lines(12);
-        assert!(lines.iter().any(|line| line.contains("Host: dev")));
+        assert!(lines.join("").contains("Effective settings"));
         assert!(lines.join("").contains("Host sample"));
         assert!(lines
             .iter()
@@ -852,6 +847,9 @@ mod tests {
         assert!(screen.contains(MATCH_NOTE));
         assert!(screen.contains("Destination: dev.example"));
         assert!(screen.contains("Host sample"));
+        // The fixed header already shows these values; they must not repeat in
+        // the scrolling area.
+        assert_eq!(screen.matches("Destination: dev.example").count(), 1);
     }
 
     #[test]

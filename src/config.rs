@@ -52,7 +52,9 @@ pub fn load(path: &Path, ssh_dir: &Path) -> Result<Vec<Profile>, ConfigError> {
         aliases: Vec::new(),
         seen: HashSet::new(),
         blocks: vec![Block::global()],
+        directives: Vec::new(),
         current_block: 0,
+        enclosing: None,
         stack: Vec::new(),
     };
     loader.load_file(path)?;
@@ -61,7 +63,7 @@ pub fn load(path: &Path, ssh_dir: &Path) -> Result<Vec<Profile>, ConfigError> {
     Ok(loader
         .aliases
         .iter()
-        .map(|alias| resolve_profile(alias, &loader.blocks, &local_user))
+        .map(|alias| resolve_profile(alias, &loader.blocks, &loader.directives, &local_user))
         .collect())
 }
 
@@ -95,6 +97,8 @@ impl SourceLine {
 
 #[derive(Clone, Debug)]
 struct Directive {
+    /// Block that must apply for this directive to take effect.
+    block: usize,
     keyword: String,
     values: Vec<String>,
     source: SourceLine,
@@ -110,24 +114,27 @@ enum BlockKind {
 #[derive(Clone, Debug)]
 struct Block {
     kind: BlockKind,
+    /// Enclosing block when this block was opened from an included file.
+    /// OpenSSH only applies such a block when the enclosing block also
+    /// applies, so `Include` inside a `Host` or `Match` block is conditional.
+    parent: Option<usize>,
     raw_lines: Vec<SourceLine>,
-    directives: Vec<Directive>,
 }
 
 impl Block {
     fn global() -> Self {
         Self {
             kind: BlockKind::Global,
+            parent: None,
             raw_lines: Vec::new(),
-            directives: Vec::new(),
         }
     }
 
-    fn new(kind: BlockKind, header: SourceLine) -> Self {
+    fn new(kind: BlockKind, header: SourceLine, parent: Option<usize>) -> Self {
         Self {
             kind,
+            parent,
             raw_lines: vec![header],
-            directives: Vec::new(),
         }
     }
 }
@@ -138,7 +145,12 @@ struct Loader {
     aliases: Vec<String>,
     seen: HashSet<String>,
     blocks: Vec<Block>,
+    /// All directives in source order, each with the block that conditions it.
+    directives: Vec<Directive>,
     current_block: usize,
+    /// Block that also has to apply for blocks opened in the file currently
+    /// being parsed. Set while an `Include` is expanded.
+    enclosing: Option<usize>,
     stack: Vec<PathBuf>,
 }
 
@@ -183,30 +195,46 @@ impl Loader {
                 "host" => {
                     let patterns = tokenize(rest);
                     self.add_aliases(&patterns);
-                    self.blocks
-                        .push(Block::new(BlockKind::Host(patterns), source));
+                    self.blocks.push(Block::new(
+                        BlockKind::Host(patterns),
+                        source,
+                        self.enclosing,
+                    ));
                     self.current_block = self.blocks.len() - 1;
                 }
                 "match" => {
-                    self.blocks.push(Block::new(BlockKind::Match, source));
+                    self.blocks
+                        .push(Block::new(BlockKind::Match, source, self.enclosing));
                     self.current_block = self.blocks.len() - 1;
                 }
                 "include" => {
                     self.blocks[self.current_block]
                         .raw_lines
                         .push(source.clone());
+                    // OpenSSH expands the included files at this point but
+                    // keeps the surrounding block: blocks opened by an included
+                    // file are conditional on the block that included them, and
+                    // the following lines of this file stay in the current
+                    // block.
+                    let current_block = self.current_block;
+                    let enclosing = self.enclosing;
                     for pattern in tokenize(rest) {
                         for file in self.expand_include(&pattern, path, index + 1)? {
+                            self.current_block = current_block;
+                            self.enclosing = self.conditional_parent(current_block);
                             self.load_file(&file)?;
                         }
                     }
+                    self.current_block = current_block;
+                    self.enclosing = enclosing;
                 }
                 _ => {
                     let values = tokenize(rest);
                     self.blocks[self.current_block]
                         .raw_lines
                         .push(source.clone());
-                    self.blocks[self.current_block].directives.push(Directive {
+                    self.directives.push(Directive {
+                        block: self.current_block,
                         keyword: keyword.to_ascii_lowercase(),
                         values,
                         source,
@@ -215,6 +243,15 @@ impl Loader {
             }
         }
         Ok(())
+    }
+
+    /// Block that conditions the blocks opened in the file currently being
+    /// parsed. The global section never conditions anything.
+    fn conditional_parent(&self, block: usize) -> Option<usize> {
+        match self.blocks[block].kind {
+            BlockKind::Global => None,
+            _ => Some(block),
+        }
     }
 
     fn add_aliases(&mut self, patterns: &[String]) {
@@ -287,48 +324,55 @@ impl Loader {
     }
 }
 
-fn resolve_profile(alias: &str, blocks: &[Block], local_user: &str) -> Profile {
+fn resolve_profile(
+    alias: &str,
+    blocks: &[Block],
+    directives: &[Directive],
+    local_user: &str,
+) -> Profile {
     let mut user: Option<(String, SourceLine)> = None;
-    let mut hostname: Option<(String, SourceLine)> = None;
+    let mut hostname: Option<(String, String, SourceLine)> = None;
     let mut port: Option<(String, SourceLine)> = None;
     let mut identity_files: Vec<(String, SourceLine)> = Vec::new();
-    let mut matching_host_blocks = Vec::new();
 
-    for block in blocks {
-        let applies = match &block.kind {
-            BlockKind::Global => true,
-            BlockKind::Host(patterns) => host_patterns_match(patterns, alias),
-            // Intentionally do not evaluate Match predicates or exec commands.
-            BlockKind::Match => false,
-        };
-        if !applies {
+    // Directives are visited in source order, so the first value that applies
+    // wins exactly as it does for OpenSSH.
+    for directive in directives {
+        if !block_applies(directive.block, blocks, alias) {
             continue;
         }
-
-        if matches!(block.kind, BlockKind::Host(_)) {
-            matching_host_blocks.push(block);
-        }
-        for directive in &block.directives {
-            let Some(value) = directive.values.first() else {
-                continue;
-            };
-            match directive.keyword.as_str() {
-                "user" if user.is_none() => {
-                    user = Some((value.clone(), directive.source.clone()));
-                }
-                "hostname" if hostname.is_none() => {
-                    hostname = Some((value.replace("%h", alias), directive.source.clone()));
-                }
-                "port" if port.is_none() => {
-                    port = Some((value.clone(), directive.source.clone()));
-                }
-                "identityfile" => {
-                    identity_files.push((value.clone(), directive.source.clone()));
-                }
-                _ => {}
+        let Some(value) = directive.values.first() else {
+            continue;
+        };
+        match directive.keyword.as_str() {
+            "user" if user.is_none() => {
+                user = Some((value.clone(), directive.source.clone()));
             }
+            "hostname" if hostname.is_none() => {
+                hostname = Some((
+                    value.clone(),
+                    value.replace("%h", alias),
+                    directive.source.clone(),
+                ));
+            }
+            "port" if port.is_none() => {
+                port = Some((value.clone(), directive.source.clone()));
+            }
+            "identityfile" => {
+                identity_files.push((value.clone(), directive.source.clone()));
+            }
+            _ => {}
         }
     }
+
+    let matching_host_blocks: Vec<&Block> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(index, block)| {
+            matches!(block.kind, BlockKind::Host(_)) && block_applies(*index, blocks, alias)
+        })
+        .map(|(_, block)| block)
+        .collect();
 
     let effective_user = user
         .as_ref()
@@ -336,13 +380,19 @@ fn resolve_profile(alias: &str, blocks: &[Block], local_user: &str) -> Profile {
         .unwrap_or_else(|| local_user.to_string());
     let effective_hostname = hostname
         .as_ref()
-        .map(|(value, _)| value.clone())
+        .map(|(_, resolved, _)| resolved.clone())
         .unwrap_or_else(|| alias.to_string());
-    let effective_port = port
-        .as_ref()
-        .and_then(|(value, _)| value.parse::<u16>().ok())
-        .unwrap_or(22);
-    let destination = format_destination(&effective_hostname, effective_port);
+    let parsed_port = port.as_ref().map(|(value, _)| parse_port(value));
+    let effective_port = match parsed_port {
+        Some(Some(value)) => value,
+        Some(None) | None => 22,
+    };
+    let destination = match (&port, parsed_port) {
+        (Some((value, _)), Some(None)) => {
+            format!("{effective_hostname} [INVALID PORT: {value}]")
+        }
+        _ => format_destination(&effective_hostname, effective_port),
+    };
 
     let mut details = vec!["Effective settings".to_string()];
     details.push(setting_line(
@@ -351,18 +401,31 @@ fn resolve_profile(alias: &str, blocks: &[Block], local_user: &str) -> Profile {
         user.as_ref().map(|(_, source)| source),
         user.is_none().then_some("local account default"),
     ));
+    let configured_hostname = hostname
+        .as_ref()
+        .map(|(configured, _, _)| configured.as_str())
+        .unwrap_or(alias);
     details.push(setting_line(
-        "HostName",
-        &effective_hostname,
-        hostname.as_ref().map(|(_, source)| source),
+        "HostName (config)",
+        configured_hostname,
+        hostname.as_ref().map(|(_, _, source)| source),
         hostname.is_none().then_some("Host alias default"),
     ));
-    details.push(setting_line(
-        "Port",
-        &effective_port.to_string(),
-        port.as_ref().map(|(_, source)| source),
-        port.is_none().then_some("OpenSSH default"),
+    details.push(format!(
+        "HostName (ssh): {}",
+        effective_hostname.to_ascii_lowercase()
     ));
+    match (&port, parsed_port) {
+        (Some((value, source)), Some(None)) => details.push(format!(
+            "Port: ERROR: invalid value '{value}' ({})",
+            source.location()
+        )),
+        (Some((_, source)), Some(Some(value))) => {
+            details.push(format!("Port: {value} ({})", source.location()))
+        }
+        (None, None) => details.push("Port: 22 (OpenSSH default)".to_string()),
+        _ => unreachable!("port state must match the configured port"),
+    }
     if identity_files.is_empty() {
         details.push("IdentityFile: (OpenSSH default)".to_string());
     } else {
@@ -372,7 +435,6 @@ fn resolve_profile(alias: &str, blocks: &[Block], local_user: &str) -> Profile {
     }
     details.push(String::new());
     details.push("Matching Host blocks (source)".to_string());
-    details.push("Match blocks are not evaluated; ssh may resolve other values.".to_string());
 
     if matching_host_blocks.is_empty() {
         details.push("(No matching Host block; using defaults.)".to_string());
@@ -391,6 +453,27 @@ fn resolve_profile(alias: &str, blocks: &[Block], local_user: &str) -> Profile {
         destination,
         details,
     }
+}
+
+/// Returns whether `blocks[index]` applies to `alias`. A block opened from an
+/// included file only applies when the block that included it also applies,
+/// and `Match` conditions are never evaluated.
+fn block_applies(index: usize, blocks: &[Block], alias: &str) -> bool {
+    let mut current = Some(index);
+    while let Some(index) = current {
+        let block = &blocks[index];
+        let matches = match &block.kind {
+            BlockKind::Global => true,
+            BlockKind::Host(patterns) => host_patterns_match(patterns, alias),
+            // Intentionally do not evaluate Match predicates or exec commands.
+            BlockKind::Match => return false,
+        };
+        if !matches {
+            return false;
+        }
+        current = block.parent;
+    }
+    true
 }
 
 fn setting_line(
@@ -416,8 +499,18 @@ fn format_destination(hostname: &str, port: u16) -> String {
     }
 }
 
-/// OpenSSH Host patterns are case-insensitive, support `*` and `?`, and
-/// exclude a whole block when any negated pattern matches.
+/// OpenSSH ports are decimal values from 1 through 65535. Keep malformed
+/// values visible to the profile view instead of silently treating them as 22.
+fn parse_port(value: &str) -> Option<u16> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u16>().ok().filter(|port| *port != 0)
+}
+
+/// OpenSSH matches Host patterns against the alias exactly (it is
+/// case-sensitive), supports `*` and `?`, and excludes a whole block when any
+/// negated pattern matches.
 fn host_patterns_match(patterns: &[String], alias: &str) -> bool {
     let mut has_positive = false;
     let mut positive_match = false;
@@ -441,7 +534,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     let (mut p, mut t, mut star, mut retry) = (0, 0, None, 0);
 
     while t < text.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p].eq_ignore_ascii_case(&text[t])) {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
             p += 1;
             t += 1;
         } else if p < pattern.len() && pattern[p] == '*' {
@@ -476,7 +569,9 @@ fn split_directive(line: &str) -> (&str, &str) {
 }
 
 /// Splits directive arguments on whitespace, honouring quotes while keeping
-/// backslashes literal so Windows paths remain intact.
+/// backslashes literal so Windows paths remain intact. A `#` starts a comment
+/// only at the beginning of an argument, so a value such as `web#1` keeps its
+/// `#`.
 fn tokenize(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -489,7 +584,7 @@ fn tokenize(input: &str) -> Vec<String> {
                 quoted = !quoted;
                 started = true;
             }
-            '#' if !quoted => break,
+            '#' if !quoted && !started => break,
             c if c.is_whitespace() && !quoted => {
                 if started {
                     tokens.push(std::mem::take(&mut current));
@@ -581,6 +676,9 @@ mod tests {
             tokenize(r#""name#fragment" # comment"#),
             vec!["name#fragment"]
         );
+        // `#` inside an argument is literal, as in OpenSSH.
+        assert_eq!(tokenize("web#1 other"), vec!["web#1", "other"]);
+        assert_eq!(tokenize("# comment only"), Vec::<String>::new());
     }
 
     #[test]
@@ -639,6 +737,67 @@ mod tests {
     }
 
     #[test]
+    fn include_does_not_change_the_block_of_the_including_file() {
+        let dir = TempDir::new();
+        let ssh = ssh_dir(&dir);
+        // The included file ends inside a Host block; the directive after the
+        // Include must still belong to the including file's position (here:
+        // the global section), as OpenSSH does.
+        let included = dir.write("extra.conf", "Host beta\nUser beta-user\n");
+        let config = dir.write(
+            "config",
+            &format!(
+                "Include \"{}\"\nUser global-user\nHost alpha\nHostName alpha.example\n",
+                included.display()
+            ),
+        );
+
+        let profiles = load(&config, &ssh).unwrap();
+        assert_eq!(aliases(&profiles), vec!["beta", "alpha"]);
+        let alpha = profiles
+            .iter()
+            .find(|profile| profile.alias == "alpha")
+            .unwrap();
+        assert_eq!(alpha.user, "global-user");
+        assert_eq!(alpha.destination, "alpha.example");
+        let beta = profiles
+            .iter()
+            .find(|profile| profile.alias == "beta")
+            .unwrap();
+        assert_eq!(beta.user, "beta-user");
+    }
+
+    #[test]
+    fn include_inside_a_host_block_is_conditional_on_that_block() {
+        let dir = TempDir::new();
+        let ssh = ssh_dir(&dir);
+        let included = dir.write(
+            "extra.conf",
+            "User included-user\nHost inner\nUser inner-user\n",
+        );
+        let config = dir.write(
+            "config",
+            &format!("Host dev\nInclude \"{}\"\n", included.display()),
+        );
+
+        let profiles = load(&config, &ssh).unwrap();
+        assert_eq!(aliases(&profiles), vec!["dev", "inner"]);
+        let dev = profiles
+            .iter()
+            .find(|profile| profile.alias == "dev")
+            .unwrap();
+        assert_eq!(dev.user, "included-user");
+        // `inner` is inside an include that only applies to `dev`, so its
+        // directives do not apply to `inner` itself.
+        let inner = profiles
+            .iter()
+            .find(|profile| profile.alias == "inner")
+            .unwrap();
+        assert_eq!(inner.user, local_user());
+        assert!(!inner.details.iter().any(|line| line.contains("inner-user")));
+    }
+
+    #[test]
     fn resolves_first_values_and_accumulates_identity_files() {
         let dir = TempDir::new();
         let ssh = ssh_dir(&dir);
@@ -677,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_wildcard_host_blocks_and_negations_case_insensitively() {
+    fn resolves_wildcard_host_blocks_and_negations() {
         let dir = TempDir::new();
         let ssh = ssh_dir(&dir);
         let config = dir.write(
@@ -700,6 +859,38 @@ mod tests {
     }
 
     #[test]
+    fn host_patterns_are_matched_case_sensitively_like_openssh() {
+        let dir = TempDir::new();
+        let ssh = ssh_dir(&dir);
+        let config = dir.write(
+            "config",
+            "Host PROD\nUser deploy\nHost Dev\nUser mixed\nHost dev\nHostName dev.example\nHost d*\nPort 2222\n",
+        );
+
+        let profiles = load(&config, &ssh).unwrap();
+        assert_eq!(aliases(&profiles), vec!["PROD", "Dev", "dev"]);
+        let find = |alias: &str| {
+            profiles
+                .iter()
+                .find(|profile| profile.alias == alias)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(find("PROD").user, "deploy");
+        assert_eq!(find("Dev").user, "mixed");
+        // `dev` only matches the lowercase blocks: no User from PROD/Dev, but
+        // `Host d*` still supplies the port.
+        let dev = find("dev");
+        assert_eq!(dev.user, local_user());
+        assert_eq!(dev.destination, "dev.example:2222");
+
+        assert!(!host_patterns_match(&["PROD".to_string()], "prod"));
+        assert!(host_patterns_match(&["PROD".to_string()], "PROD"));
+        assert!(!wildcard_match("D*", "dev"));
+        assert!(wildcard_match("d*", "dev"));
+    }
+
+    #[test]
     fn match_blocks_are_not_evaluated() {
         let dir = TempDir::new();
         let ssh = ssh_dir(&dir);
@@ -711,10 +902,6 @@ mod tests {
         let profiles = load(&config, &ssh).unwrap();
         assert_eq!(profiles[0].user, "alice");
         assert_eq!(profiles[0].destination, "dev");
-        assert!(profiles[0]
-            .details
-            .iter()
-            .any(|line| line.contains("Match blocks are not evaluated")));
         assert!(!profiles[0]
             .details
             .iter()
@@ -738,6 +925,80 @@ mod tests {
             format_destination("2001:db8::1", 2200),
             "[2001:db8::1]:2200"
         );
+    }
+
+    #[test]
+    fn hostname_details_distinguish_configured_and_ssh_case() {
+        let dir = TempDir::new();
+        let ssh = ssh_dir(&dir);
+        let config = dir.write(
+            "config",
+            "Host Dev\nHostName Db.Example.COM\nHost alias-default\n",
+        );
+
+        let profiles = load(&config, &ssh).unwrap();
+        let configured = profiles
+            .iter()
+            .find(|profile| profile.alias == "Dev")
+            .unwrap();
+        assert_eq!(configured.destination, "Db.Example.COM");
+        assert!(configured
+            .details
+            .iter()
+            .any(|line| line.starts_with("HostName (config): Db.Example.COM (")));
+        assert!(configured
+            .details
+            .iter()
+            .any(|line| line == "HostName (ssh): db.example.com"));
+
+        let defaulted = profiles
+            .iter()
+            .find(|profile| profile.alias == "alias-default")
+            .unwrap();
+        assert!(defaulted
+            .details
+            .iter()
+            .any(|line| line == "HostName (config): alias-default (Host alias default)"));
+        assert!(defaulted
+            .details
+            .iter()
+            .any(|line| line == "HostName (ssh): alias-default"));
+    }
+
+    #[test]
+    fn invalid_ports_are_reported_instead_of_defaulting_to_22() {
+        let dir = TempDir::new();
+        let ssh = ssh_dir(&dir);
+
+        for (index, invalid) in ["abc", "0", "65536", "-1", "22x"].iter().enumerate() {
+            let config = dir.write(
+                &format!("config-{index}"),
+                &format!("Host dev\nHostName db.example\nPort {invalid}\n"),
+            );
+            let profile = load(&config, &ssh).unwrap().remove(0);
+            assert_eq!(
+                profile.destination,
+                format!("db.example [INVALID PORT: {invalid}]")
+            );
+            assert!(profile.details.iter().any(|line| {
+                line == &format!(
+                    "Port: ERROR: invalid value '{invalid}' ({}:3)",
+                    config.display()
+                )
+            }));
+            assert!(!profile
+                .details
+                .iter()
+                .any(|line| line.starts_with("Port: 22")));
+        }
+
+        let valid = dir.write("valid-port", "Host dev\nPort 2200\n");
+        let profile = load(&valid, &ssh).unwrap().remove(0);
+        assert_eq!(profile.destination, "dev:2200");
+        assert!(profile
+            .details
+            .iter()
+            .any(|line| line == &format!("Port: 2200 ({}:2)", valid.display())));
     }
 
     #[test]
