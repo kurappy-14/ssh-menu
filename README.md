@@ -2,13 +2,15 @@
 
 [![CI](https://github.com/kurappy-14/ssh-menu/actions/workflows/ci.yml/badge.svg)](https://github.com/kurappy-14/ssh-menu/actions/workflows/ci.yml)
 
-`~/.ssh/config` の `Host` エイリアスを端末内で検索・選択し、システムの OpenSSH で接続するコマンドです。
+`~/.ssh/config` の `Host` エイリアスを端末内で検索・選択し、システムの OpenSSH で接続するコマンドです。選択プロファイルの `User` / `Destination` と設定内容も確認できます。
 接続処理は `ssh` に任せるため、認証、SSH エージェント、`ProxyJump`、パスワード入力などは通常の `ssh` と同じように動作します。
 
 ## 特徴
 
 - **その場で絞り込み** — 文字を入力するたびに候補を検索。大文字・小文字を区別せず、スペース区切りの複数キーワードに対応
 - **設定をそのまま利用** — `Include` を展開して候補を抽出。`Host` の複数エイリアスやワイルドカードの除外にも対応
+- **接続先を一覧表示** — 解決した `User` と `Destination` を表示し、狭い端末では `user@destination` に切り替え
+- **プロファイル詳細** — `F2` で実効値と設定元の `Host` ブロックを表示
 - **接続は OpenSSH に一任** — シェルを介さず `ssh [-F <path>] <host>` を起動し、ssh の終了コードをそのまま引き継ぐ
 - **端末を壊さない** — 接続前にメニューを閉じて端末を通常状態に戻す。`Ctrl+C` やエラー時も復元
 - **Linux / Windows** — crossterm によるクロスプラットフォームな TUI
@@ -28,13 +30,13 @@
 
 | OS | ファイル |
 | --- | --- |
-| Linux (x86_64, 静的リンク) | `ssh-menu-v0.1.0-x86_64-unknown-linux-musl.tar.gz` |
-| Windows (x86_64) | `ssh-menu-v0.1.0-x86_64-pc-windows-msvc.zip` |
+| Linux (x86_64, 静的リンク) | `ssh-menu-v0.2.0-x86_64-unknown-linux-musl.tar.gz` |
+| Windows (x86_64) | `ssh-menu-v0.2.0-x86_64-pc-windows-msvc.zip` |
 
 Linux:
 
 ```sh
-tar -xzf ssh-menu-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+tar -xzf ssh-menu-v0.2.0-x86_64-unknown-linux-musl.tar.gz
 sudo install -m 755 ssh-menu /usr/local/bin/
 ```
 
@@ -66,15 +68,16 @@ ssh-menu --list                   # エイリアス一覧を表示するだけ
 文字を入力するたびに候補が絞り込まれ、`Enter` で選択中のホストに接続します。
 
 ```
- ssh-menu 0.1.0
+ ssh-menu 0.2.0
  Search: st
  3/8 hosts
 
- > staging
-   staging-db
-   test-server
+  HOST         USER     DESTINATION
+ > staging      alice    192.0.2.10:2222
+   staging-db   alice    192.0.2.11
+   test-server  deploy   test.example.com
 
- Up/Down move  Enter connect  Esc clear/exit  Ctrl+U clear  Ctrl+C quit
+ Up/Down move  Enter connect  F2 profile  Esc clear/exit  Ctrl+U clear
 ```
 
 （実際の画面では選択行が反転表示されます。）
@@ -88,6 +91,7 @@ ssh-menu --list                   # エイリアス一覧を表示するだけ
 | `Backspace` | 検索文字列の末尾1文字を削除 |
 | `Ctrl+U` | 検索文字列をすべて消去 |
 | `Enter` | 選択中のホストに接続 |
+| `F2` | 選択中プロファイルの詳細を表示 |
 | `Esc` | 検索文字列があればクリアし、空のときは接続せずに終了 |
 | `Ctrl+C` | 終了コード 130 で終了 |
 
@@ -101,6 +105,14 @@ ssh-menu --list                   # エイリアス一覧を表示するだけ
 - 絞り込みのたびに先頭の候補を選択します。候補が1件でも自動接続はしません。
 - 候補が0件のときは `No matching hosts` と表示し、`Enter` を無視します。
 
+### プロファイル詳細
+
+一覧で `F2` を押すと、選択中のプロファイルの実効 `User`、`HostName`、`Port`、`IdentityFile` と、その値の設定元（ファイル名・行番号）を表示します。
+該当する `Host` ブロックの原文も確認できます。`Esc` または `F2` で一覧に戻り、`Enter` で接続します。詳細が画面に収まらないときは `↑` / `↓` または `PageUp` / `PageDown` でスクロールできます。
+
+一覧は通常 `Host`、`User`、`Destination` の列で表示します。端末幅が狭い場合は `Host` と `user@destination` の形式に切り替えます。
+`Destination` は `HostName`（未指定ならエイリアス）に `Port`（22以外ならポート番号）を組み合わせた表示です。
+
 ### オプション
 
 | オプション | 説明 |
@@ -108,7 +120,7 @@ ssh-menu --list                   # エイリアス一覧を表示するだけ
 | `-F <path>` | 指定した設定ファイルを読み、接続時にも `ssh -F <path>` として同じパスを渡す |
 | `--list` | メニューを開かず接続もせず、検索前の全候補を表示順に1行1件で出力 |
 | `-h`, `--help` | 使い方、オプション、操作キーを表示して終了（設定ファイルは読まない） |
-| `-v`, `--version` | `ssh-menu 0.1.0` を表示して終了（設定ファイルは読まない） |
+| `-v`, `--version` | `ssh-menu 0.2.0` を表示して終了（設定ファイルは読まない） |
 
 ## 設定ファイルの例
 
@@ -133,7 +145,7 @@ Include ~/.ssh/conf.d/*.conf
 - `Host` 行に複数のエイリアスがある場合は左から順に個別の候補にします。
 - `*` または `?` を含む名前と `!` で始まる名前は候補から除外し、同じ行の具体的な名前は残します。
 - 展開後の候補全体で同じ名前は最初の1件だけを残します（大文字・小文字は区別）。
-- `Host` / `Match` の条件は評価せず静的に抽出し、`Match exec` を実行することはありません。
+- `Host` 条件はエイリアスに対してパターン評価します。`Match` 条件は評価せず、`Match exec` を実行することはありません。詳細画面の値は実際に ssh が適用する値と異なる場合があります。
 - ディレクティブの大小文字、コメント、空行、UTF-8 BOM の有無、LF / CRLF に対応します。
 
 ## 終了コード
@@ -152,7 +164,7 @@ Include ~/.ssh/conf.d/*.conf
 
 ## 既知の制限
 
-- `Host` / `Match` の条件は評価しません。設定ファイル内の `Host` 行を静的に抽出するため、条件によって有効・無効が変わるエイリアスも一覧に含まれます。
+- `Match` 条件は評価しません。詳細に表示する値は静的解析結果であり、`Match` 条件などの影響により実際に ssh が適用する値と異なる場合があります。
 - メニューの表示には対話端末（TTY）が必要です。パイプや CI 環境ではメニューを起動できません（終了コード 1）。
 - 接続時に追加の ssh オプションは指定できません（`-F` のみ対応）。
 
@@ -169,7 +181,7 @@ GitHub Actions で Linux / Windows の clippy・テスト・リリースビル�
 主な構成:
 
 - `src/cli.rs` — 引数解析とヘルプ
-- `src/config.rs` — `Include` 展開を含む `Host` エイリアスの抽出
+- `src/config.rs` — `Include` 展開、`Host` パターン評価、プロファイル設定の静的解決
 - `src/menu.rs` — 検索・選択・描画（crossterm）
 - `src/ssh.rs` — `ssh` の起動と終了コードの引き継ぎ
 - `tests/cli.rs` — コマンドラインの統合テスト

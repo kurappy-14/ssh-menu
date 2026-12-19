@@ -97,10 +97,27 @@ fn help_and_version_do_not_require_a_configuration_file() {
     assert!(help_text.contains("Usage:"), "{help_text}");
     assert!(help_text.contains("Enter"), "{help_text}");
     assert!(help_text.contains("Esc"), "{help_text}");
+    assert!(help_text.contains("F2"), "{help_text}");
 
     let version = run(["-v"], dir.path());
     assert_eq!(version.status.code(), Some(0), "{}", stderr(&version));
-    assert_eq!(stdout(&version), "ssh-menu 0.1.0\n");
+    assert_eq!(stdout(&version), "ssh-menu 0.2.0\n");
+}
+
+#[test]
+fn list_still_outputs_aliases_only_when_profile_settings_are_present() {
+    let dir = TempDir::new();
+    let config = dir.write(
+        "config",
+        "Host dev\n    HostName dev.example.com\n    User alice\n    Port 2222\n",
+    );
+    let output = run(
+        [OsStr::new("-F"), config.as_os_str(), OsStr::new("--list")],
+        dir.path(),
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "dev\n");
 }
 
 #[test]

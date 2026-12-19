@@ -28,6 +28,7 @@ pub const HELP: &str = concat!(
     "  Backspace      Delete the last character\n",
     "  Ctrl+U         Clear the search\n",
     "  Enter          Connect to the selected host\n",
+    "  F2             Show selected profile details\n",
     "  Esc            Clear the search, or exit when it is empty\n",
     "  Ctrl+C         Exit with status 130\n",
     "\n",

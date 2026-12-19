@@ -97,8 +97,8 @@ fn run_list(config: Option<&Path>) -> i32 {
 
     let stdout = io::stdout();
     let mut output = BufWriter::new(stdout.lock());
-    for host in &hosts {
-        if let Err(error) = writeln!(output, "{host}") {
+    for profile in &hosts {
+        if let Err(error) = writeln!(output, "{}", profile.alias) {
             return write_error(error);
         }
     }
