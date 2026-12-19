@@ -1,0 +1,17 @@
+[package]
+name = "ssh-menu"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+description = "Search and connect to OpenSSH Host aliases from a terminal menu"
+readme = "README.md"
+license = "MIT"
+
+[dependencies]
+crossterm = "0.29"
+glob = "0.3"
+unicode-width = "0.2"
+
+[profile.release]
+lto = true
+strip = true
