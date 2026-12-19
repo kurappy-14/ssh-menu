@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ssh-menu 0.1.0 実装要件",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "project", "requirements", "proposals", "acceptance"],
+  "properties": {
+    "$schema": { "const": "./ssh-menu.schema.json" },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "version", "language", "platforms", "purpose"],
+      "properties": {
+        "command": { "const": "ssh-menu" },
+        "version": { "const": "0.1.0" },
+        "language": { "const": "Rust" },
+        "platforms": {
+          "type": "array",
+          "items": { "enum": ["Windows", "Linux"] },
+          "uniqueItems": true,
+          "minItems": 2
+        },
+        "purpose": { "$ref": "#/$defs/text" }
+      }
+    },
+    "requirements": {
+      "description": "初版で必須の動作。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cli", "config", "menu", "connection"],
+      "properties": {
+        "cli": {
+          "$ref": "#/$defs/rules",
+          "required": ["default", "help", "version", "list", "config", "configList"],
+          "maxProperties": 6
+        },
+        "config": {
+          "$ref": "#/$defs/rules",
+          "required": ["defaultPath", "include", "aliases", "exclude", "deduplicate"],
+          "properties": { "defaultPath": { "const": "~/.ssh/config" } },
+          "maxProperties": 5
+        },
+        "menu": {
+          "$ref": "#/$defs/rules",
+          "required": ["navigation", "incrementalSearch", "enter", "escape"],
+          "maxProperties": 4
+        },
+        "connection": {
+          "$ref": "#/$defs/rules",
+          "required": ["client", "terminal", "exit"],
+          "maxProperties": 3
+        }
+      }
+    },
+    "proposals": {
+      "description": "未承認の提案。承認されるまで必須要件を上書きしない。",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "search": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "matching": { "$ref": "#/$defs/text" },
+            "editing": { "$ref": "#/$defs/text" },
+            "selection": { "$ref": "#/$defs/text" },
+            "count": { "$ref": "#/$defs/text" },
+            "escapeAlternative": { "$ref": "#/$defs/text" }
+          }
+        },
+        "config": { "$ref": "#/$defs/list" },
+        "interface": { "$ref": "#/$defs/list" },
+        "errors": { "$ref": "#/$defs/list" }
+      }
+    },
+    "acceptance": {
+      "description": "必須要件の受け入れ確認例。",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/rules",
+        "required": ["scenario", "given", "when", "expected"],
+        "maxProperties": 4
+      }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "rules": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } },
+    "list": { "type": "array", "items": { "$ref": "#/$defs/text" }, "uniqueItems": true }
+  }
+}

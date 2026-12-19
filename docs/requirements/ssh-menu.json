@@ -1,0 +1,96 @@
+{
+  "$schema": "./ssh-menu.schema.json",
+  "project": {
+    "command": "ssh-menu",
+    "version": "0.1.0",
+    "language": "Rust",
+    "platforms": ["Windows", "Linux"],
+    "purpose": "SSH設定のHostエイリアスをターミナルで検索・選択し、システムのOpenSSHで接続する。"
+  },
+  "requirements": {
+    "cli": {
+      "default": "引数なしでエイリアス選択メニューを開く。",
+      "help": "-h と --help はSSH設定を読まず、使い方、オプション、検索を含む操作キーを表示して終了する。",
+      "version": "-v と --version はSSH設定を読まず、ssh-menu 0.1.0 と表示して終了する。",
+      "list": "--list はメニューを開かず接続もせず、検索前の全候補をメニューと同じ順序で標準出力に1行1件出力して終了する。",
+      "config": "-F <path> は指定ファイルを読み、接続時にも同じパスを ssh -F に渡す。",
+      "configList": "-F <path> --list は指定ファイルを使って一覧だけを出力する。"
+    },
+    "config": {
+      "defaultPath": "~/.ssh/config",
+      "include": "Includeで参照されたファイルをその記述位置に展開し、展開後の登場順を維持する。",
+      "aliases": "Host行の複数のエイリアスを左から順に個別の候補にする。",
+      "exclude": "* または ? を含む名前と ! で始まる名前を個別に除外し、同じ行の具体的な名前は残す。",
+      "deduplicate": "展開後の候補全体で同じ名前は最初の1件だけ残す。"
+    },
+    "menu": {
+      "navigation": "↑ と ↓ で表示中の候補の選択位置を移動する。",
+      "incrementalSearch": "初版から検索文字列の入力・削除のたびにHostエイリアスを即時に絞り込む。空の検索文字列では全件を表示する。",
+      "enter": "Enterでメニューを閉じ、選択した元のエイリアスに接続する。",
+      "escape": "Escで接続せずに終了する。"
+    },
+    "connection": {
+      "client": "システムのOpenSSH sshコマンドを使い、認証、SSHエージェント、ProxyJumpなどの接続処理を委ねる。",
+      "terminal": "ssh起動前にメニューを閉じて端末を通常状態に戻し、通常のsshと同じパスワード入力とリモート端末操作を可能にする。",
+      "exit": "ssh終了後はメニューに戻らず、sshの終了コードを引き継ぐ。"
+    }
+  },
+  "proposals": {
+    "search": {
+      "matching": "大文字・小文字を区別せず、スペース区切りの全キーワードが順不同で部分一致する候補を登場順に表示する。",
+      "editing": "起動直後から入力を受け付け、Backspaceで末尾1文字を削除、Ctrl+Uで全消去する。",
+      "selection": "検索変更時は先頭を選択し、1件でも自動接続しない。0件ではNo matching hostsを表示しEnterを無視する。",
+      "count": "絞り込み後の件数と全件数を表示する。",
+      "escapeAlternative": "原要件のEsc即終了に代えて、検索文字列があるときはクリアし、空のときだけ終了する。"
+    },
+    "config": [
+      "Includeは複数指定、ネスト、ワイルドカード、辞書順展開に対応し、相対パスは-F使用時も~/.ssh/を基準とする。",
+      "Includeの一致先がなければ無視し、循環参照はエラーとする。",
+      "HostやMatchの条件を評価せず静的に抽出し、抽出時にMatch execを実行しない。",
+      "ディレクティブは大小文字を区別せず、重複判定は完全一致とする。コメント、空行、UTF-8のBOM有無、LFとCRLFに対応する。"
+    ],
+    "interface": [
+      "先頭を初期選択し、上下端でループする。選択行は > と反転表示で示す。",
+      "画面に収まらない場合はスクロールし、長い名前は表示のみ省略する。端末サイズ変更に追従する。",
+      "CLIの表示は英語、READMEは日本語とする。",
+      "sshはシェルを介さず引数を分離して起動し、標準入出力と標準エラーを継承する。"
+    ],
+    "errors": [
+      "エラーは標準エラー出力に送る。設定ファイルの欠落・読み込み失敗、端末初期化失敗、非対話環境でのメニュー起動は終了コード1とする。",
+      "設定に候補がない場合、メニューは終了コード1、--listは出力なしで終了コード0とする。",
+      "Escによる終了と正常な情報表示は0、引数エラーは2、ssh未検出は127、メニューでのCtrl+Cは130とする。"
+    ]
+  },
+  "acceptance": [
+    {
+      "scenario": "Include展開・除外・重複排除",
+      "given": "設定は順に Host dev staging、Include <絶対パス>、Host dev prod。参照先は Host * !blocked qa test? staging。",
+      "when": "ssh-menu -F <設定パス> --list",
+      "expected": "標準出力は dev、staging、qa、prod の順に各1行。メニューもsshも起動しない。"
+    },
+    {
+      "scenario": "設定に依存しない情報表示",
+      "given": "既定のSSH設定が存在しない。",
+      "when": "-h、--help、-v、--version を個別に実行する。",
+      "expected": "ヘルプまたは ssh-menu 0.1.0 が表示される。"
+    },
+    {
+      "scenario": "入力と削除による即時検索",
+      "given": "候補は dev、staging の順。",
+      "when": "d を入力し、続いて削除する。",
+      "expected": "Enterを押さずにdevだけになり、削除後は元の2件に戻る。"
+    },
+    {
+      "scenario": "接続と終了コード",
+      "given": "-Fで空白を含むパスを指定し、候補は dev、staging の順。sshは終了コード42を返す。",
+      "when": "矢印キーでstagingを選びEnterを押す。",
+      "expected": "端末復元後に同じパスを-Fで渡してstagingに接続し、メニューに戻らず42で終了する。"
+    },
+    {
+      "scenario": "接続のキャンセル",
+      "given": "検索文字列が空のメニュー。",
+      "when": "Escを押す。",
+      "expected": "sshを起動せず端末を復元して終了する。"
+    }
+  ]
+}
